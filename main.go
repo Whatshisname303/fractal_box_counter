@@ -4,41 +4,11 @@ import rl "github.com/gen2brain/raylib-go/raylib"
 
 import "math"
 
-func drawGenerator() {
-	x := int32(rl.GetScreenWidth() / 2)
-	y := int32(rl.GetScreenHeight() / 2)
-
-	var length float64 = 100
-	triangleHeight := int32(math.Sqrt(math.Pow(length, 2) - math.Pow(length/2, 2)))
-	// space := 1
-	lineColor := rl.Color{100, 40, 40, 255}
-
-	w := int32(length)
-	h := int32(triangleHeight)
-	w2 := w / 2
-
-	// draw a triangle
-	for i := 0; i < 1; i++ {
-		rl.DrawLine(100, 100, 300, 100, lineColor)
-		rl.DrawLine(100, 100, 400, 200, lineColor)
-		rl.DrawLine(0, 0, 150, 150, lineColor)
-
-		rl.DrawLine(200, 200, 250, 200, lineColor)
-		rl.DrawLine(200, 200, 200, 250, lineColor)
-		rl.DrawLine(250, 250, 250, 200, lineColor)
-		rl.DrawLine(250, 250, 200, 250, lineColor)
-
-		rl.DrawLine(x, y, x+w, y, lineColor)
-		rl.DrawLine(x, y, x+w2, y+h, lineColor)
-		rl.DrawLine(x+w2, y+h, x+w, y, lineColor)
-	}
-}
-
 type Vec2 struct {
 	x, y float64
 }
 
-func (self *Vec2) transform(mat Matrix) Vec2 {
+func (self Vec2) transform(mat Matrix) Vec2 {
 	return Vec2{
 		self.x*mat.a + self.y*mat.b + mat.c,
 		self.x*mat.d + self.y*mat.e + mat.f,
@@ -57,6 +27,16 @@ type Line struct {
 
 func (self *Line) transform(mat Matrix) Line {
 	return Line{self.p1.transform(mat), self.p2.transform(mat)}
+}
+
+func (self Line) lenSquared() float64 {
+	dx := self.p1.x - self.p2.x
+	dy := self.p1.y - self.p2.y
+	return dx*dx + dy*dy
+}
+
+func lerpVec2(v1 Vec2, v2 Vec2, alpha float64) Vec2 {
+	return Vec2{v1.x + (v2.x-v1.x)*alpha, v1.y + (v2.y-v1.y)*alpha}
 }
 
 type FractalDescription struct {
@@ -96,32 +76,60 @@ func sierpinskiTriangle(baseLength float64, level int) []Line {
 	}
 }
 
-// this current solution gets really nasty with O(S^M)
-// the base element always gets added at (0, 0)
-// then it gets moved to the next layer at whatever coords
-// then it gets moved again once the next layer up is moved
-// so each triangle in the sierpinski triangle gets moved
-// 1 time for each level
-// number of triangles is 3^N
-// n = 0 gives 1 moves
-// n = 1 gives 3 moves
-// n = 2 gives 6 + 6 + 6 = 18 moves
-// n = 3 gives (18+9) + (18+9) + (18+9) = 27 * 3 = 81 moves
-// n = 4 gives (81+27) + (81+27) + (81+27) = 324 moves
-// number of moves is 3 * (F(n-1)+3^n)
-// so the matrix multiplication will get bad fast
-//
-// another solution could be to pass down the matrix
-// so that each move only happens once
-// although it seems like it might not save much performance
-// since drawing the shapes already scales so fast
-// so will probably stick with the simpler solution for now
-// since rendering will be the bottleneck before matrix math
+// probably want to return a list of coordinates for boxes that are hit
+// this would be a nice thing to do in parallel if it ends up being slow
+// should not be a fixed [100][100]int once rowCount is calculated
+func calculateBoxes(fractal FractalDescription, boxSize float64) [100][100]int {
+	// figure out coordinate bounds for the fractal to choose grid size
+	// very important to do later so I don't index out of bounds
+	// gridWidth := int(fractal.width / boxSize) + 10
+	grid := [100][100]int{}
+
+	for _, line := range fractal.lines {
+		// this step value is bad
+		// also currently doesn't consider box size, just goes by each pixel
+		step := 1 / math.Sqrt(line.lenSquared())
+		var alpha float64 = 0.0
+		for alpha <= 1 {
+			point := lerpVec2(line.p1, line.p2, alpha)
+			indX := int(point.x / boxSize)
+			indY := int(point.y / boxSize)
+			grid[indX][indY] = 1
+			alpha += step
+		}
+	}
+
+	return grid
+}
 
 func renderFractal(fractal FractalDescription) {
 	color := rl.Color{100, 220, 30, 255}
 	for _, line := range fractal.lines {
 		rl.DrawLine(int32(line.p1.x)+10, int32(line.p1.y)+10, int32(line.p2.x)+10, int32(line.p2.y)+10, color)
+	}
+}
+
+func renderBoxes(boxes [100][100]int, boxSize float64) {
+	color := rl.Color{40, 50, 80, 255}
+	size := int32(boxSize)
+	rowCount := int32(100)
+	gridSize := size * rowCount
+
+	for i := range rowCount {
+		position := i * size
+		rl.DrawLine(position, 0, position, gridSize, color)
+		rl.DrawLine(0, position, gridSize, position, color)
+	}
+
+	for x, row := range boxes {
+		for y, box := range row {
+			if box != 0 {
+				xPos := boxSize*float64(x) + boxSize/2
+				yPos := boxSize*float64(y) + boxSize/2
+				r := math.Ceil(boxSize / 5)
+				rl.DrawCircle(int32(xPos), int32(yPos), float32(r), color)
+			}
+		}
 	}
 }
 
@@ -133,7 +141,19 @@ func main() {
 
 	rl.SetTargetFPS(60)
 
-	mySierpinski := FractalDescription{sierpinskiTriangle(1, 9)}
+	var boxSize float64 = 30
+	mySierpinski := FractalDescription{sierpinskiTriangle(10, 7)}
+	boxes := calculateBoxes(mySierpinski, boxSize)
+
+	boxCount := 0
+
+	for _, row := range boxes {
+		for _, box := range row {
+			boxCount += box // is 1 or 0
+		}
+	}
+
+	println("Counted ", boxCount, " boxes")
 
 	for !rl.WindowShouldClose() {
 		rl.BeginDrawing()
@@ -142,6 +162,7 @@ func main() {
 
 		// drawGenerator()
 		renderFractal(mySierpinski)
+		renderBoxes(boxes, boxSize)
 
 		rl.EndDrawing()
 	}
