@@ -41,6 +41,21 @@ func lerpVec2(v1 Vec2, v2 Vec2, alpha float64) Vec2 {
 
 type FractalDescription struct {
 	lines []Line
+	size  float64
+}
+
+type Grid struct {
+	buf     []int
+	rowLen  int
+	boxSize float64
+}
+
+func (self *Grid) coords(index int) (int, int) {
+	return index % self.rowLen, index / self.rowLen
+}
+
+func (self *Grid) set(x, y, value int) {
+	self.buf[x+y*self.rowLen] = value
 }
 
 // might be significant performance gain to pass preallocated buffer
@@ -76,14 +91,31 @@ func sierpinskiTriangle(baseLength float64, level int) []Line {
 	}
 }
 
-// probably want to return a list of coordinates for boxes that are hit
+func generateFractal(generator func(float64, int) []Line, baseLength float64, level int) FractalDescription {
+	lines := generator(baseLength, level)
+	size := 0.0
+
+	for _, line := range lines {
+		// line.p1.x, line.p1.y, line.p2.x, line.p2.y
+		size = math.Max(size, line.p1.x)
+		size = math.Max(size, line.p2.x)
+		size = math.Max(size, line.p1.y)
+		size = math.Max(size, line.p2.y)
+	}
+	return FractalDescription{
+		lines: lines,
+		size:  size,
+	}
+}
+
 // this would be a nice thing to do in parallel if it ends up being slow
-// should not be a fixed [100][100]int once rowCount is calculated
-func calculateBoxes(fractal FractalDescription, boxSize float64) [100][100]int {
-	// figure out coordinate bounds for the fractal to choose grid size
-	// very important to do later so I don't index out of bounds
-	// gridWidth := int(fractal.width / boxSize) + 10
-	grid := [100][100]int{}
+func calculateBoxes(fractal FractalDescription, boxSize float64) Grid {
+	rowLen := int(fractal.size/boxSize) * 2
+	grid := Grid{
+		buf:     make([]int, rowLen*rowLen),
+		rowLen:  rowLen,
+		boxSize: boxSize,
+	}
 
 	for _, line := range fractal.lines {
 		// this step value is bad
@@ -92,9 +124,9 @@ func calculateBoxes(fractal FractalDescription, boxSize float64) [100][100]int {
 		var alpha float64 = 0.0
 		for alpha <= 1 {
 			point := lerpVec2(line.p1, line.p2, alpha)
-			indX := int(point.x / boxSize)
-			indY := int(point.y / boxSize)
-			grid[indX][indY] = 1
+			gridX := int(point.x / boxSize)
+			gridY := int(point.y / boxSize)
+			grid.set(gridX, gridY, 1)
 			alpha += step
 		}
 	}
@@ -109,26 +141,23 @@ func renderFractal(fractal FractalDescription) {
 	}
 }
 
-func renderBoxes(boxes [100][100]int, boxSize float64) {
+func renderBoxes(grid Grid) {
 	color := rl.Color{40, 50, 80, 255}
-	size := int32(boxSize)
-	rowCount := int32(100)
-	gridSize := size * rowCount
+	gridMax := int32(grid.rowLen * int(grid.boxSize))
 
-	for i := range rowCount {
-		position := i * size
-		rl.DrawLine(position, 0, position, gridSize, color)
-		rl.DrawLine(0, position, gridSize, position, color)
+	for i := range grid.rowLen {
+		position := int32(i * int(grid.boxSize))
+		rl.DrawLine(position, 0, position, gridMax, color)
+		rl.DrawLine(0, position, gridMax, position, color)
 	}
 
-	for x, row := range boxes {
-		for y, box := range row {
-			if box != 0 {
-				xPos := boxSize*float64(x) + boxSize/2
-				yPos := boxSize*float64(y) + boxSize/2
-				r := math.Ceil(boxSize / 5)
-				rl.DrawCircle(int32(xPos), int32(yPos), float32(r), color)
-			}
+	for i, box := range grid.buf {
+		x, y := grid.coords(i)
+		if box != 0 {
+			xPos := grid.boxSize*float64(x) + grid.boxSize/2
+			yPos := grid.boxSize*float64(y) + grid.boxSize/2
+			r := math.Ceil(grid.boxSize / 5)
+			rl.DrawCircle(int32(xPos), int32(yPos), float32(r), color)
 		}
 	}
 }
@@ -141,18 +170,17 @@ func main() {
 
 	rl.SetTargetFPS(60)
 
-	var boxSize float64 = 30
-	mySierpinski := FractalDescription{sierpinskiTriangle(10, 7)}
+	var boxSize float64 = 20
+	var baseSize float64 = 1
+	var fractalLevel int = 11
+
+	mySierpinski := generateFractal(sierpinskiTriangle, baseSize, fractalLevel)
 	boxes := calculateBoxes(mySierpinski, boxSize)
 
 	boxCount := 0
-
-	for _, row := range boxes {
-		for _, box := range row {
-			boxCount += box // is 1 or 0
-		}
+	for _, box := range boxes.buf {
+		boxCount += box
 	}
-
 	println("Counted ", boxCount, " boxes")
 
 	for !rl.WindowShouldClose() {
@@ -162,7 +190,7 @@ func main() {
 
 		// drawGenerator()
 		renderFractal(mySierpinski)
-		renderBoxes(boxes, boxSize)
+		renderBoxes(boxes)
 
 		rl.EndDrawing()
 	}
