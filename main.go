@@ -49,6 +49,7 @@ func lerpVec2(v1 Vec2, v2 Vec2, alpha float64) Vec2 {
 type FractalDescription struct {
 	lines []Line
 	size  float64
+	order int
 }
 
 // uses a flat buffer, although access elements with +/- x and y values
@@ -56,6 +57,7 @@ type Grid struct {
 	buf     []int
 	rowLen  int
 	boxSize float64
+	hits    int
 }
 
 func (self *Grid) coords(index int) (int, int) {
@@ -70,24 +72,36 @@ func (self *Grid) set(x, y, value int) {
 	self.buf[x+y*self.rowLen] = value
 }
 
-func (self *Grid) hits() int {
-	count := 0
-	for _, isHit := range self.buf {
-		count += isHit
-	}
-	return count
+type State struct {
+	fractal        FractalDescription
+	grid           Grid
+	zoom           float64
+	offset         Vec2
+	generatorIndex int
+	showGrid       bool
+	showFractal    bool
+}
+
+// this is a really stupid solution
+// you directly mutate state to set parameters for the new scene
+// then call regenerate immediately after to update the rest of the state to match
+// I just didn't want to pass around parameters, make more structs, or make helper functions
+func (self *State) refresh() {
+	self.fractal = generateFractal(fractalGenerators[self.generatorIndex], fractalBaseLength, self.fractal.order)
+	self.grid = calculateBoxes(self.fractal, self.grid.boxSize)
+	println("Created fractal order ", self.fractal.order, ", boxes: ", self.grid.hits)
 }
 
 // might be significant performance gain to pass preallocated buffer
-func sierpinskiTriangle(baseLength float64, level int) []Line {
-	w := baseLength * math.Pow(2, float64(level))
+func sierpinskiTriangle(baseLength float64, order int) []Line {
+	w := baseLength * math.Pow(2, float64(order))
 	w2 := w / 2
 	h := math.Sqrt(math.Pow(w, 2) - math.Pow(w2, 2))
 
 	tMat := Matrix{1, 0, w2, 0, 1, h}
 	brMat := Matrix{1, 0, w, 0, 1, 0}
 	// already known Sierpinski S is 2 and M is 3
-	if level == 0 {
+	if order == 0 {
 		// some comptime code would be cool here to calculate values
 		// I have no clue why I need to double each value
 		return []Line{
@@ -97,7 +111,7 @@ func sierpinskiTriangle(baseLength float64, level int) []Line {
 		}
 	} else {
 		out := []Line{}
-		base := sierpinskiTriangle(baseLength, level-1)
+		base := sierpinskiTriangle(baseLength, order-1)
 		for _, subline := range base {
 			out = append(out, subline)
 			out = append(out, subline.transform(tMat))
@@ -114,10 +128,10 @@ func sierpinskiTriangle(baseLength float64, level int) []Line {
 var sinpiover3 = math.Sin(math.Pi / 3)
 var cospiover3 = math.Cos(math.Pi / 3)
 
-func kochCurve(baseLength float64, level int) []Line {
-	l := baseLength * math.Pow(3, float64(level))
+func kochCurve(baseLength float64, order int) []Line {
+	l := baseLength * math.Pow(3, float64(order))
 	h := math.Sqrt(math.Pow(l, 2) - math.Pow(l/2, 2))
-	if level == 0 {
+	if order == 0 {
 		return []Line{
 			{Vec2{0, 0}, Vec2{l, 0}},
 			{Vec2{l, 0}, Vec2{1.5 * l, h}},
@@ -126,7 +140,7 @@ func kochCurve(baseLength float64, level int) []Line {
 		}
 	} else {
 		out := []Line{}
-		base := kochCurve(baseLength, level-1)
+		base := kochCurve(baseLength, order-1)
 		m1 := Matrix{
 			cospiover3, -sinpiover3, l,
 			sinpiover3, cospiover3, 0,
@@ -146,8 +160,8 @@ func kochCurve(baseLength float64, level int) []Line {
 	}
 }
 
-func generateFractal(generator func(float64, int) []Line, baseLength float64, level int) FractalDescription {
-	lines := generator(baseLength, level)
+func generateFractal(generator func(float64, int) []Line, baseLength float64, order int) FractalDescription {
+	lines := generator(baseLength, order)
 	size := 0.0
 
 	for _, line := range lines {
@@ -159,16 +173,19 @@ func generateFractal(generator func(float64, int) []Line, baseLength float64, le
 	return FractalDescription{
 		lines: lines,
 		size:  size,
+		order: order,
 	}
 }
 
 // this would be a nice thing to do in parallel if it ends up being slow
 func calculateBoxes(fractal FractalDescription, boxSize float64) Grid {
 	rowLen := int(math.Ceil(fractal.size/boxSize))*2 + 2
+
 	grid := Grid{
 		buf:     make([]int, rowLen*rowLen),
 		rowLen:  rowLen,
 		boxSize: boxSize,
+		hits:    0,
 	}
 
 	for _, line := range fractal.lines {
@@ -185,44 +202,106 @@ func calculateBoxes(fractal FractalDescription, boxSize float64) Grid {
 		}
 	}
 
+	for _, box := range grid.buf {
+		grid.hits += box
+	}
+
 	return grid
 }
 
-func renderFractal(fractal FractalDescription) {
-	color := rl.Color{100, 220, 30, 255}
-	for _, line := range fractal.lines {
+func renderFractal(state *State) {
+	color := rl.Color{R: 100, G: 220, B: 30, A: 255}
+	view := Matrix{
+		state.zoom, 0, state.offset.x,
+		0, state.zoom, state.offset.y,
+	}
+	for _, line := range state.fractal.lines {
+		line = line.transform(view)
 		rl.DrawLine(int32(line.p1.x), int32(line.p1.y), int32(line.p2.x), int32(line.p2.y), color)
 	}
 }
 
-func renderBoxes(grid Grid) {
-	color := rl.Color{40, 50, 80, 255}
-	gridMax := int32(grid.rowLen * int(grid.boxSize))
+func renderBoxes(state *State) {
+	lineColor := rl.Color{R: 40, G: 50, B: 80, A: 255}
+	highlightColor := rl.Color{R: 220, G: 240, B: 60, A: 255}
+	gridMax := int32(rl.GetScreenWidth())
+	numLines := gridMax / int32(state.grid.boxSize)
 
-	for i := range grid.rowLen {
-		position := int32(i * int(grid.boxSize))
-		rl.DrawLine(position, 0, position, gridMax, color)
-		rl.DrawLine(0, position, gridMax, position, color)
+	// change this loop to just have grid cover the screen
+	for i := range numLines {
+		position := float64(i) * state.grid.boxSize
+		x := int32(position*state.zoom + state.offset.x)
+		y := int32(position*state.zoom + state.offset.y)
+		rl.DrawLine(x, 0, x, gridMax, lineColor)
+		rl.DrawLine(0, y, gridMax, y, lineColor)
 	}
 
-	for i, box := range grid.buf {
-		x, y := grid.coords(i)
+	for i, box := range state.grid.buf {
+		x, y := state.grid.coords(i)
 		if box != 0 {
-			xPos := grid.boxSize*float64(x) + grid.boxSize/2
-			yPos := grid.boxSize*float64(y) + grid.boxSize/2
-			r := math.Ceil(grid.boxSize / 5)
-			rl.DrawCircle(int32(xPos), int32(yPos), float32(r), color)
+			w := state.grid.boxSize * state.zoom
+			xPos := int32(w*float64(x) + state.offset.x)
+			yPos := int32(w*float64(y) + state.offset.y)
+			rl.DrawRectangle(xPos, yPos, int32(w), int32(w), highlightColor)
 		}
 	}
 }
 
-func switchView(generator func(float64, int) []Line, fractalLevel int, boxSize float64) (FractalDescription, Grid) {
-	fractal := generateFractal(generator, fractalBaseLength, fractalLevel)
-	grid := calculateBoxes(fractal, boxSize)
+func handleInput(state *State) {
+	if rl.IsKeyPressed(rl.KeyD) {
+		state.fractal.order += 1
+		state.refresh()
+	}
+	if rl.IsKeyPressed(rl.KeyA) && state.fractal.order > 0 {
+		state.fractal.order -= 1
+		state.refresh()
+	}
+	if rl.IsKeyPressed(rl.KeyT) {
+		state.showGrid = !state.showGrid
+	}
+	if rl.IsKeyPressed(rl.KeyY) {
+		state.showFractal = !state.showFractal
+	}
+	if rl.IsKeyPressed(rl.KeyZ) {
+		state.grid.boxSize *= 2
+		state.refresh()
+	}
+	if rl.IsKeyPressed(rl.KeyC) {
+		state.grid.boxSize /= 2
+		state.refresh()
+	}
+	if rl.IsKeyPressed(rl.KeySpace) {
+		state.generatorIndex = (state.generatorIndex + 1) % len(fractalGenerators)
+		state.refresh()
+	}
+	if rl.IsKeyDown(rl.KeyLeft) {
+		state.offset.x -= float64(rl.GetFrameTime() * 100)
+	}
+	if rl.IsKeyDown(rl.KeyRight) {
+		state.offset.x += float64(rl.GetFrameTime() * 100)
+	}
+	if rl.IsKeyDown(rl.KeyUp) {
+		state.offset.y -= float64(rl.GetFrameTime() * 100)
+	}
+	if rl.IsKeyDown(rl.KeyDown) {
+		state.offset.y += float64(rl.GetFrameTime() * 100)
+	}
+	if rl.IsKeyDown(rl.KeyComma) {
+		state.zoom /= math.Pow(2, float64(rl.GetFrameTime()))
+	}
+	if rl.IsKeyDown(rl.KeyPeriod) {
+		state.zoom *= math.Pow(2, float64(rl.GetFrameTime()))
+	}
+}
 
-	println("Created fractal order ", fractalLevel, ", boxes: ", grid.hits())
-
-	return fractal, grid
+func draw(state *State) {
+	if state.showGrid {
+		renderBoxes(state)
+	}
+	if state.showFractal {
+		renderFractal(state)
+	}
+	// TODO: show UI and stuff
 }
 
 func main() {
@@ -233,53 +312,31 @@ func main() {
 
 	rl.SetTargetFPS(60)
 
-	var boxSize float64 = 20
-	var fractalLevel int = 1
-	var generatorIndex = 0
-	var showFractal = true
-	var showGrid = true
+	var initialBoxLength float64 = 10
+	var initialOrder int = 2
 
-	fractal, grid := switchView(fractalGenerators[generatorIndex], fractalLevel, boxSize)
+	defaultFractal := generateFractal(fractalGenerators[0], initialBoxLength, initialOrder)
+	defaultGrid := calculateBoxes(defaultFractal, initialBoxLength)
+
+	state := State{
+		fractal:        defaultFractal,
+		grid:           defaultGrid,
+		zoom:           1,
+		offset:         Vec2{0, 0},
+		generatorIndex: 0,
+		showGrid:       true,
+		showFractal:    true,
+	}
+	state.refresh()
 
 	for !rl.WindowShouldClose() {
-		if rl.IsKeyPressed(rl.KeyD) {
-			fractalLevel += 1
-			fractal, grid = switchView(fractalGenerators[generatorIndex], fractalLevel, boxSize)
-		}
-		if rl.IsKeyPressed(rl.KeyA) && fractalLevel > 0 {
-			fractalLevel -= 1
-			fractal, grid = switchView(fractalGenerators[generatorIndex], fractalLevel, boxSize)
-		}
-		if rl.IsKeyPressed(rl.KeyT) {
-			showGrid = !showGrid
-		}
-		if rl.IsKeyPressed(rl.KeyY) {
-			showFractal = !showFractal
-		}
-		if rl.IsKeyPressed(rl.KeyZ) {
-			boxSize *= 2
-			fractal, grid = switchView(fractalGenerators[generatorIndex], fractalLevel, boxSize)
-		}
-		if rl.IsKeyPressed(rl.KeyC) {
-			boxSize /= 2
-			fractal, grid = switchView(fractalGenerators[generatorIndex], fractalLevel, boxSize)
-		}
-		if rl.IsKeyPressed(rl.KeySpace) {
-			generatorIndex = (generatorIndex + 1) % len(fractalGenerators)
-			fractal, grid = switchView(fractalGenerators[generatorIndex], fractalLevel, boxSize)
-
-		}
+		handleInput(&state)
 
 		rl.BeginDrawing()
 
 		rl.ClearBackground(rl.RayWhite)
 
-		if showGrid {
-			renderBoxes(grid)
-		}
-		if showFractal {
-			renderFractal(fractal)
-		}
+		draw(&state)
 
 		rl.EndDrawing()
 	}
