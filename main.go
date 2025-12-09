@@ -1,8 +1,11 @@
 package main
 
-import rl "github.com/gen2brain/raylib-go/raylib"
+import (
+	"fmt"
+	"math"
 
-import "math"
+	rl "github.com/gen2brain/raylib-go/raylib"
+)
 
 var fractalBaseLength float64 = 1
 
@@ -222,12 +225,12 @@ func renderFractal(state *State) {
 }
 
 func renderBoxes(state *State) {
-	lineColor := rl.Color{R: 40, G: 50, B: 80, A: 255}
+	lineColor := rl.Color{R: 170, G: 170, B: 220, A: 255}
 	highlightColor := rl.Color{R: 220, G: 240, B: 60, A: 255}
+	w := float64(rl.GetScreenWidth())
+	numLines := int(math.Ceil(w / state.grid.boxSize))
 	gridMax := int32(rl.GetScreenWidth())
-	numLines := gridMax / int32(state.grid.boxSize)
 
-	// change this loop to just have grid cover the screen
 	for i := range numLines {
 		position := float64(i) * state.grid.boxSize
 		x := int32(position*state.zoom + state.offset.x)
@@ -247,12 +250,30 @@ func renderBoxes(state *State) {
 	}
 }
 
+func draw(state *State) {
+	if state.showGrid {
+		renderBoxes(state)
+	}
+	if state.showFractal {
+		renderFractal(state)
+	}
+	y := int32(rl.GetScreenHeight())
+	c := rl.Color{R: 30, G: 30, B: 80, A: 255}
+	rl.DrawText("Arrows - pan", 50, y-50, 30, c)
+	rl.DrawText("x/c - zoom", 50, y-100, 30, c)
+	rl.DrawText("s/d - scale boxes", 50, y-150, 30, c)
+	rl.DrawText("w/e - scale fractal", 50, y-200, 30, c)
+	rl.DrawText("t/y - toggle visibility", 50, y-250, 30, c)
+	rl.DrawText("space - next fractal", 50, y-300, 30, c)
+	rl.DrawText(fmt.Sprintf("Boxes: %d", state.grid.hits), 50, y-380, 30, c)
+}
+
 func handleInput(state *State) {
-	if rl.IsKeyPressed(rl.KeyD) {
+	if rl.IsKeyPressed(rl.KeyE) {
 		state.fractal.order += 1
 		state.refresh()
 	}
-	if rl.IsKeyPressed(rl.KeyA) && state.fractal.order > 0 {
+	if rl.IsKeyPressed(rl.KeyW) && state.fractal.order > 0 {
 		state.fractal.order -= 1
 		state.refresh()
 	}
@@ -262,11 +283,11 @@ func handleInput(state *State) {
 	if rl.IsKeyPressed(rl.KeyY) {
 		state.showFractal = !state.showFractal
 	}
-	if rl.IsKeyPressed(rl.KeyZ) {
+	if rl.IsKeyPressed(rl.KeyS) {
 		state.grid.boxSize *= 2
 		state.refresh()
 	}
-	if rl.IsKeyPressed(rl.KeyC) {
+	if rl.IsKeyPressed(rl.KeyD) {
 		state.grid.boxSize /= 2
 		state.refresh()
 	}
@@ -275,39 +296,29 @@ func handleInput(state *State) {
 		state.refresh()
 	}
 	if rl.IsKeyDown(rl.KeyLeft) {
-		state.offset.x -= float64(rl.GetFrameTime() * 100)
+		state.offset.x -= float64(rl.GetFrameTime() * 200)
 	}
 	if rl.IsKeyDown(rl.KeyRight) {
-		state.offset.x += float64(rl.GetFrameTime() * 100)
+		state.offset.x += float64(rl.GetFrameTime() * 200)
 	}
 	if rl.IsKeyDown(rl.KeyUp) {
-		state.offset.y -= float64(rl.GetFrameTime() * 100)
+		state.offset.y -= float64(rl.GetFrameTime() * 200)
 	}
 	if rl.IsKeyDown(rl.KeyDown) {
-		state.offset.y += float64(rl.GetFrameTime() * 100)
+		state.offset.y += float64(rl.GetFrameTime() * 200)
 	}
-	if rl.IsKeyDown(rl.KeyComma) {
+	if rl.IsKeyDown(rl.KeyX) {
 		state.zoom /= math.Pow(2, float64(rl.GetFrameTime()))
 	}
-	if rl.IsKeyDown(rl.KeyPeriod) {
+	if rl.IsKeyDown(rl.KeyC) {
 		state.zoom *= math.Pow(2, float64(rl.GetFrameTime()))
 	}
-}
-
-func draw(state *State) {
-	if state.showGrid {
-		renderBoxes(state)
-	}
-	if state.showFractal {
-		renderFractal(state)
-	}
-	// TODO: show UI and stuff
 }
 
 func main() {
 	rl.SetConfigFlags(rl.FlagWindowResizable)
 
-	rl.InitWindow(800, 450, "raylib [core] example - basic window")
+	rl.InitWindow(800, 450, "Fractal Box Counter")
 	defer rl.CloseWindow()
 
 	rl.SetTargetFPS(60)
